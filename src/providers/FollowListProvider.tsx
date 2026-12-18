@@ -13,6 +13,14 @@ import { z } from 'zod'
 
 type TFollowListContext = {
   followingSet: Set<string>
+  followingPubkeys: string[]
+  publicFollowingSet: Set<string>
+  privateFollowingSet: Set<string>
+  changing: boolean
+  isFollowingListReady: boolean
+  canEdit: boolean
+  hasPublicFollows: boolean
+  hasDecryptError: boolean
   follow: (pubkey: string) => Promise<void>
   followPublicly: (pubkey: string) => Promise<void>
   followPrivately: (pubkey: string) => Promise<void>
@@ -20,6 +28,7 @@ type TFollowListContext = {
   getFollowType: (pubkey: string) => 'public' | 'private' | null
   switchToPublicFollow: (pubkey: string) => Promise<void>
   switchToPrivateFollow: (pubkey: string) => Promise<void>
+  convertPublicFollowsToPrivate: () => Promise<number>
 }
 
 const FollowListContext = createContext<TFollowListContext | undefined>(undefined)
@@ -27,9 +36,16 @@ const FollowListContext = createContext<TFollowListContext | undefined>(undefine
 export const useFollowList = () => {
   const context = useContext(FollowListContext)
   if (!context) {
-    throw new Error('useFollowList must be within a FollowListProvider')
+    throw new Error('useFollowList must be used within a FollowListProvider')
   }
   return context
+}
+
+type TDecryptedFollowList = {
+  id: string
+  tags: string[][]
+  wasNip04: boolean
+  failed: boolean
 }
 
 export function FollowListProvider({ children }: { children: React.ReactNode }) {
@@ -46,15 +62,17 @@ export function FollowListProvider({ children }: { children: React.ReactNode }) 
     nip44Decrypt
   } = useNostr()
 
-  const [decrypted, setDecrypted] = useState<{ id: string; tags: string[][]; wasNip04: boolean }>()
-  const [finishedMigration, setFinishedMigration] = useState<string>()
+  const [decrypted, setDecrypted] = useState<TDecryptedFollowList>()
+  const [finishedMigrationId, setFinishedMigrationId] = useState<string>()
+  const [changing, setChanging] = useState(false)
+  const changingRef = useRef(false)
+  const migrationInProgressRef = useRef(false)
   const currentAccountPubkey = useRef(accountPubkey)
   currentAccountPubkey.current = accountPubkey
 
   const activeEvent = followListEvent?.pubkey === accountPubkey ? followListEvent : null
-
-  const privateTags = decrypted?.id === activeEvent?.id ? decrypted?.tags : undefined
-
+  const activeDecrypted = decrypted?.id === activeEvent?.id ? decrypted : undefined
+  const privateTags = activeDecrypted?.tags
   const publicFollowingSet = useMemo(
     () => new Set(getPubkeysFromPTags(activeEvent?.tags ?? [])),
     [activeEvent]
@@ -63,91 +81,129 @@ export function FollowListProvider({ children }: { children: React.ReactNode }) 
     () => new Set(getPubkeysFromPTags(privateTags ?? [])),
     [privateTags]
   )
-  const followingSet = useMemo(() => {
-    return new Set([...Array.from(publicFollowingSet), ...Array.from(privateFollowingSet)])
+  const followingPubkeys = useMemo(() => {
+    const pubkeys = Array.from(publicFollowingSet)
+    const seen = new Set(pubkeys)
+    privateFollowingSet.forEach((pubkey) => {
+      if (!seen.has(pubkey)) {
+        seen.add(pubkey)
+        pubkeys.push(pubkey)
+      }
+    })
+    return pubkeys
   }, [publicFollowingSet, privateFollowingSet])
+  const followingSet = useMemo(() => new Set(followingPubkeys), [followingPubkeys])
 
   const needsMigration = !!(
     isAccountDataComplete &&
     activeEvent &&
-    activeEvent.id !== finishedMigration &&
-    decrypted?.wasNip04 &&
-    privateTags?.length
+    activeDecrypted &&
+    !activeDecrypted.failed &&
+    activeEvent.id !== finishedMigrationId &&
+    activeDecrypted.wasNip04 &&
+    activeDecrypted.tags.length > 0
   )
-
-  const canEdit = !!(
+  const hasDecryptError = !!activeDecrypted?.failed
+  const isFollowingListReady = !!isAccountDataReady && (!activeEvent || !!activeDecrypted)
+  const canEdit =
     isAccountDataReady &&
     !needsMigration &&
-    !(activeEvent?.content?.includes('?iv=') && !privateTags)
-  )
-
-  useEffect(() => {
-    if (!isAccountDataReady || !needsMigration || !activeEvent || !privateTags) return
-
-    const migrate = async () => {
-      try {
-        const cipherText = await nip44Encrypt(activeEvent.pubkey, JSON.stringify(privateTags))
-        if (currentAccountPubkey.current !== accountPubkey) return
-        const newDraft = createFollowListDraftEvent(activeEvent.tags, cipherText)
-        newDraft.created_at = Math.max(newDraft.created_at, activeEvent.created_at + 1)
-        const newEvent = await publish(newDraft)
-        await updateFollowListEvent(newEvent, privateTags)
-      } catch (error) {
-        console.error('[FollowList] Failed to migrate to NIP-44', error)
-      } finally {
-        setFinishedMigration(activeEvent.id)
-      }
-    }
-    void migrate()
-  }, [isAccountDataReady, needsMigration, activeEvent, privateTags, accountPubkey, nip44Encrypt, publish, updateFollowListEvent])
-
-  useEffect(() => {
-    if (!activeEvent) {
-      setDecrypted(undefined)
-      return
-    }
-    let cancelled = false
-    const updatePrivateTags = async () => {
-      const { privateTags: pt, wasNip04 } = await getPrivateTags(activeEvent).catch(() => ({
-        privateTags: [] as string[][],
-        wasNip04: false
-      }))
-      if (cancelled) return
-      setDecrypted({ id: activeEvent.id, tags: pt, wasNip04 })
-    }
-    void updatePrivateTags()
-    return () => {
-      cancelled = true
-    }
-  }, [activeEvent])
+    !hasDecryptError &&
+    (activeEvent ? Boolean(activeDecrypted) : true)
 
   const getPrivateTags = useCallback(
     async (event: Event): Promise<{ privateTags: string[][]; wasNip04: boolean }> => {
       if (!event.content) return { privateTags: [], wasNip04: false }
 
-      try {
-        const wasNip04 = event.content.includes('?iv=')
-        const storedPlainText = await indexedDb.getDecryptedContent(event.id)
-
-        let plainText: string
-        if (storedPlainText) {
-          plainText = storedPlainText
-        } else {
-          plainText = wasNip04
-            ? await nip04Decrypt(event.pubkey, event.content)
-            : await nip44Decrypt(event.pubkey, event.content)
-          await indexedDb.putDecryptedContent(event.id, plainText)
-        }
-
-        const privateTags = z.array(z.array(z.string())).parse(JSON.parse(plainText))
-        return { privateTags, wasNip04 }
-      } catch (error) {
-        console.error('Failed to decrypt follow list content', error)
-        return { privateTags: [], wasNip04: false }
+      const wasNip04 = event.content.includes('?iv=')
+      const storedPlainText = await indexedDb.getDecryptedContent(event.id)
+      let plainText: string
+      if (storedPlainText) {
+        plainText = storedPlainText
+      } else {
+        // NIP-44 decryption fails for legacy NIP-02 relay maps and unknown content.
+        // Callers must treat that as an error and must not overwrite the content.
+        plainText = wasNip04
+          ? await nip04Decrypt(event.pubkey, event.content)
+          : await nip44Decrypt(event.pubkey, event.content)
       }
+
+      const privateTags = z.array(z.array(z.string())).parse(JSON.parse(plainText))
+      if (!storedPlainText) {
+        await indexedDb.putDecryptedContent(event.id, plainText)
+      }
+      return { privateTags, wasNip04 }
     },
     [nip04Decrypt, nip44Decrypt]
   )
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeEvent) {
+      setDecrypted(undefined)
+      return
+    }
+
+    const decrypt = async () => {
+      try {
+        const { privateTags: tags, wasNip04 } = await getPrivateTags(activeEvent)
+        if (cancelled) return
+        setDecrypted({ id: activeEvent.id, tags, wasNip04, failed: false })
+      } catch (error) {
+        console.error('[FollowList] Failed to decrypt follow list content', error)
+        if (cancelled) return
+        setDecrypted({ id: activeEvent.id, tags: [], wasNip04: false, failed: true })
+      }
+    }
+    void decrypt()
+    return () => {
+      cancelled = true
+    }
+  }, [activeEvent, getPrivateTags])
+
+  useEffect(() => {
+    if (!isAccountDataReady || !needsMigration || !activeEvent || !activeDecrypted) return
+    if (migrationInProgressRef.current) return
+
+    migrationInProgressRef.current = true
+    const migrationEventId = activeEvent.id
+    const migrate = async () => {
+      try {
+        const latest = await client.fetchFollowListEvent(activeEvent.pubkey, false)
+        if (
+          !latest ||
+          latest.id !== migrationEventId ||
+          currentAccountPubkey.current !== activeEvent.pubkey
+        ) {
+          return
+        }
+        const { privateTags: tags } = await getPrivateTags(latest)
+        if (currentAccountPubkey.current !== activeEvent.pubkey) return
+        const cipherText = await nip44Encrypt(latest.pubkey, JSON.stringify(tags))
+        if (currentAccountPubkey.current !== activeEvent.pubkey) return
+        const newDraft = createFollowListDraftEvent(latest.tags, cipherText)
+        newDraft.created_at = Math.max(newDraft.created_at, latest.created_at + 1)
+        const newEvent = await publish(newDraft)
+        if (currentAccountPubkey.current !== activeEvent.pubkey) return
+        await updateFollowListEvent(newEvent, tags)
+      } catch (error) {
+        console.error('[FollowList] Failed to migrate to NIP-44', error)
+      } finally {
+        migrationInProgressRef.current = false
+        setFinishedMigrationId(migrationEventId)
+      }
+    }
+    void migrate()
+  }, [
+    isAccountDataReady,
+    needsMigration,
+    activeEvent,
+    activeDecrypted,
+    getPrivateTags,
+    nip44Encrypt,
+    publish,
+    updateFollowListEvent
+  ])
 
   const getFollowType = useCallback(
     (pubkey: string): 'public' | 'private' | null => {
@@ -158,141 +214,328 @@ export function FollowListProvider({ children }: { children: React.ReactNode }) 
     [privateFollowingSet, publicFollowingSet]
   )
 
-  const followPublicly = useCallback(
-    async (pubkey: string) => {
-      if (!accountPubkey || followingSet.has(pubkey)) return
-      if (!canEdit) return
+  const publishWithPrivateTags = useCallback(
+    async (tags: string[][], privateTags: string[][], previousEvent?: Event | null) => {
+      if (!accountPubkey) throw new Error('You need to login first')
+      const content = privateTags.length
+        ? await nip44Encrypt(accountPubkey, JSON.stringify(privateTags))
+        : ''
+      if (currentAccountPubkey.current !== accountPubkey) throw new Error('Account changed')
+      const draft = createFollowListDraftEvent(tags, content)
+      draft.created_at = Math.max(draft.created_at, (previousEvent?.created_at ?? 0) + 1)
+      const event = await publish(draft)
+      if (currentAccountPubkey.current !== accountPubkey) return
+      await updateFollowListEvent(event, privateTags)
+    },
+    [accountPubkey, nip44Encrypt, publish, updateFollowListEvent]
+  )
 
-      const followListEvent = await client.fetchFollowListEvent(accountPubkey)
+  const fetchLatestFollowListEvent = useCallback(async (pubkey: string) => {
+    const remote = await client.fetchFollowListEvent(pubkey)
+    const cached = await indexedDb.getReplaceableEvent(pubkey, 3)
+    if (cached && (!remote || cached.created_at >= remote.created_at)) return cached
+    return remote
+  }, [])
+
+  const checkFollowListEvent = useCallback(
+    async (followListEvent: Event | null) => {
       if (!followListEvent) {
         const result = await dialogService.confirm(t('FollowListNotFoundConfirmation'))
-        if (!result) return
-      }
-      if (currentAccountPubkey.current !== accountPubkey) return
-
-      const newTags = (followListEvent?.tags ?? []).concat([['p', pubkey]])
-      const newPrivateTags = privateTags ?? []
-      const newDraft = createFollowListDraftEvent(newTags, followListEvent?.content ?? '')
-      try {
-        const newEvent = await publish(newDraft)
-        if (newEvent.pubkey !== accountPubkey) return
-        await updateFollowListEvent(newEvent, newPrivateTags.length ? newPrivateTags : undefined)
-      } catch (error) {
-        const errors = formatError(error)
-        errors.forEach((err) => toast.error(`Failed to follow: ${err}`, { duration: 10_000 }))
+        if (!result) throw new Error('Follow list not found')
       }
     },
-    [accountPubkey, followingSet, canEdit, publish, updateFollowListEvent, privateTags, t]
+    [t]
+  )
+
+  const withChanging = useCallback(async (action: () => Promise<void>) => {
+    if (changingRef.current) return
+    changingRef.current = true
+    setChanging(true)
+    try {
+      await action()
+    } finally {
+      changingRef.current = false
+      setChanging(false)
+    }
+  }, [])
+
+  const followPublicly = useCallback(
+    (pubkey: string) =>
+      withChanging(async () => {
+        if (!accountPubkey) return
+        try {
+          const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+          await checkFollowListEvent(followListEvent)
+          if (currentAccountPubkey.current !== accountPubkey) return
+          const { privateTags } = followListEvent
+            ? await getPrivateTags(followListEvent)
+            : { privateTags: [] as string[][] }
+          if (currentAccountPubkey.current !== accountPubkey) return
+
+          const existingTags = followListEvent?.tags ?? []
+          const alreadyPublic = existingTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          const alreadyPrivate = privateTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          if (alreadyPublic && !alreadyPrivate) return
+
+          const newTags = alreadyPublic ? existingTags : existingTags.concat([['p', pubkey]])
+          const newPrivateTags = privateTags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+        } catch (error) {
+          formatError(error).forEach((err) =>
+            toast.error(t('Failed to follow') + ': ' + err, { duration: 10_000 })
+          )
+        }
+      }),
+    [
+      accountPubkey,
+      withChanging,
+      fetchLatestFollowListEvent,
+      checkFollowListEvent,
+      getPrivateTags,
+      publishWithPrivateTags,
+      t
+    ]
   )
 
   const followPrivately = useCallback(
-    async (pubkey: string) => {
-      if (!accountPubkey || followingSet.has(pubkey)) return
-      if (!canEdit) return
+    (pubkey: string) =>
+      withChanging(async () => {
+        if (!accountPubkey) return
+        try {
+          const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+          await checkFollowListEvent(followListEvent)
+          if (currentAccountPubkey.current !== accountPubkey) return
+          const { privateTags } = followListEvent
+            ? await getPrivateTags(followListEvent)
+            : { privateTags: [] as string[][] }
+          if (currentAccountPubkey.current !== accountPubkey) return
 
-      const followListEvent = await client.fetchFollowListEvent(accountPubkey)
-      if (!followListEvent) {
-        const result = await dialogService.confirm(t('FollowListNotFoundConfirmation'))
-        if (!result) return
-      }
-      if (currentAccountPubkey.current !== accountPubkey) return
+          const existingTags = followListEvent?.tags ?? []
+          const alreadyPublic = existingTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          const alreadyPrivate = privateTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          if (alreadyPrivate && !alreadyPublic) return
 
-      const newTags = followListEvent?.tags ?? []
-      const newPrivateTags = (privateTags ?? []).concat([['p', pubkey]])
-      const cipherText = await nip44Encrypt(accountPubkey, JSON.stringify(newPrivateTags))
-      const newDraft = createFollowListDraftEvent(newTags, cipherText)
-      try {
-        const newEvent = await publish(newDraft)
-        if (newEvent.pubkey !== accountPubkey) return
-        await updateFollowListEvent(newEvent, newPrivateTags)
-      } catch (error) {
-        const errors = formatError(error)
-        errors.forEach((err) => toast.error(`Failed to follow: ${err}`, { duration: 10_000 }))
-      }
-    },
-    [accountPubkey, followingSet, canEdit, publish, updateFollowListEvent, privateTags, nip44Encrypt, t]
+          const newTags = existingTags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          const newPrivateTags = alreadyPrivate
+            ? privateTags
+            : privateTags.concat([['p', pubkey]])
+          await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+        } catch (error) {
+          formatError(error).forEach((err) =>
+            toast.error(t('Failed to follow') + ': ' + err, { duration: 10_000 })
+          )
+        }
+      }),
+    [
+      accountPubkey,
+      withChanging,
+      fetchLatestFollowListEvent,
+      checkFollowListEvent,
+      getPrivateTags,
+      publishWithPrivateTags,
+      t
+    ]
   )
 
   const unfollow = useCallback(
-    async (pubkey: string) => {
-      if (!accountPubkey || !followingSet.has(pubkey)) return
+    (pubkey: string) =>
+      withChanging(async () => {
+        if (!accountPubkey) return
+        try {
+          const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+          if (!followListEvent) return
+          if (currentAccountPubkey.current !== accountPubkey) return
+          const { privateTags } = await getPrivateTags(followListEvent)
+          if (currentAccountPubkey.current !== accountPubkey) return
 
-      const followListEvent = await client.fetchFollowListEvent(accountPubkey)
-      if (!followListEvent) return
-      if (currentAccountPubkey.current !== accountPubkey) return
-
-      const isPrivate = privateFollowingSet.has(pubkey)
-      const newTags = followListEvent.tags.filter(
-        ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
-      )
-      const newPrivateTags = (privateTags ?? []).filter(
-        ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
-      )
-
-      let newContent = followListEvent.content
-      if (isPrivate && newPrivateTags.length !== (privateTags ?? []).length) {
-        if (newPrivateTags.length > 0) {
-          newContent = await nip44Encrypt(accountPubkey, JSON.stringify(newPrivateTags))
-        } else {
-          newContent = ''
+          const newTags = followListEvent.tags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          const newPrivateTags = privateTags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+        } catch (error) {
+          formatError(error).forEach((err) =>
+            toast.error(t('Failed to unfollow') + ': ' + err, { duration: 10_000 })
+          )
         }
-      }
-
-      const newDraft = createFollowListDraftEvent(newTags, newContent)
-      try {
-        const newEvent = await publish(newDraft)
-        if (newEvent.pubkey !== accountPubkey) return
-        await updateFollowListEvent(newEvent, newPrivateTags.length ? newPrivateTags : undefined)
-      } catch (error) {
-        const errors = formatError(error)
-        errors.forEach((err) => toast.error(`Failed to unfollow: ${err}`, { duration: 10_000 }))
-      }
-    },
-    [accountPubkey, followingSet, publish, updateFollowListEvent, privateTags, privateFollowingSet, nip44Encrypt]
+      }),
+    [
+      accountPubkey,
+      withChanging,
+      fetchLatestFollowListEvent,
+      getPrivateTags,
+      publishWithPrivateTags,
+      t
+    ]
   )
 
   const switchToPublicFollow = useCallback(
-    async (pubkey: string) => {
-      if (!accountPubkey || changing) return
-      // Implementation: move from private to public
-      // For simplicity, unfollow privately then follow publicly
-      await unfollow(pubkey)
-      await followPublicly(pubkey)
-    },
-    [accountPubkey, unfollow, followPublicly]
+    (pubkey: string) =>
+      withChanging(async () => {
+        if (!accountPubkey) return
+        try {
+          const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+          if (!followListEvent) return
+          if (currentAccountPubkey.current !== accountPubkey) return
+          const { privateTags } = await getPrivateTags(followListEvent)
+          if (currentAccountPubkey.current !== accountPubkey) return
+
+          const wasPrivate = privateTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          if (!wasPrivate) return
+          const newPrivateTags = privateTags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          const alreadyPublic = followListEvent.tags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          const newTags = alreadyPublic
+            ? followListEvent.tags
+            : followListEvent.tags.concat([['p', pubkey]])
+          await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+        } catch (error) {
+          formatError(error).forEach((err) =>
+            toast.error(t('Failed to switch follow visibility') + ': ' + err, {
+              duration: 10_000
+            })
+          )
+        }
+      }),
+    [
+      accountPubkey,
+      withChanging,
+      fetchLatestFollowListEvent,
+      getPrivateTags,
+      publishWithPrivateTags,
+      t
+    ]
   )
 
   const switchToPrivateFollow = useCallback(
-    async (pubkey: string) => {
-      if (!accountPubkey || changing) return
-      await unfollow(pubkey)
-      await followPrivately(pubkey)
-    },
-    [accountPubkey, unfollow, followPrivately]
+    (pubkey: string) =>
+      withChanging(async () => {
+        if (!accountPubkey) return
+        try {
+          const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+          if (!followListEvent) return
+          if (currentAccountPubkey.current !== accountPubkey) return
+          const { privateTags } = await getPrivateTags(followListEvent)
+          if (currentAccountPubkey.current !== accountPubkey) return
+
+          const wasPublic = followListEvent.tags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          if (!wasPublic) return
+          const newTags = followListEvent.tags.filter(
+            ([tagName, tagValue]) => tagName !== 'p' || tagValue !== pubkey
+          )
+          const alreadyPrivate = privateTags.some(
+            ([tagName, tagValue]) => tagName === 'p' && tagValue === pubkey
+          )
+          const newPrivateTags = alreadyPrivate
+            ? privateTags
+            : privateTags.concat([['p', pubkey]])
+          await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+        } catch (error) {
+          formatError(error).forEach((err) =>
+            toast.error(t('Failed to switch follow visibility') + ': ' + err, {
+              duration: 10_000
+            })
+          )
+        }
+      }),
+    [
+      accountPubkey,
+      withChanging,
+      fetchLatestFollowListEvent,
+      getPrivateTags,
+      publishWithPrivateTags,
+      t
+    ]
   )
 
-  const [changing] = useState(false)
+  const convertPublicFollowsToPrivate = useCallback(async (): Promise<number> => {
+    if (!accountPubkey || changingRef.current) return 0
+    changingRef.current = true
+    setChanging(true)
+    try {
+      const followListEvent = await fetchLatestFollowListEvent(accountPubkey)
+      if (!followListEvent) return 0
+      if (currentAccountPubkey.current !== accountPubkey) return 0
+      const { privateTags } = await getPrivateTags(followListEvent)
+      if (currentAccountPubkey.current !== accountPubkey) return 0
 
-  // Backward compat: provide follow/unfollow
-  const follow = async (pubkey: string) => followPublicly(pubkey)
+      const publicPubkeys = getPubkeysFromPTags(followListEvent.tags)
+      if (!publicPubkeys.length) return 0
+
+      const newPrivateTags = [...privateTags]
+      const seen = new Set(getPubkeysFromPTags(newPrivateTags))
+      for (const pubkey of publicPubkeys) {
+        if (seen.has(pubkey)) continue
+        seen.add(pubkey)
+        newPrivateTags.push(['p', pubkey])
+      }
+      const newTags = followListEvent.tags.filter(([tagName]) => tagName !== 'p')
+      await publishWithPrivateTags(newTags, newPrivateTags, followListEvent)
+      return publicPubkeys.length
+    } catch (error) {
+      formatError(error).forEach((err) =>
+        toast.error(t('Failed to convert public follows') + ': ' + err, { duration: 10_000 })
+      )
+      return 0
+    } finally {
+      changingRef.current = false
+      setChanging(false)
+    }
+  }, [
+    accountPubkey,
+    fetchLatestFollowListEvent,
+    getPrivateTags,
+    publishWithPrivateTags,
+    t
+  ])
+
+  const follow = useCallback((pubkey: string) => followPublicly(pubkey), [followPublicly])
+  const hasPublicFollows = publicFollowingSet.size > 0
 
   return (
     <FollowListContext.Provider
       value={{
         followingSet,
+        followingPubkeys,
+        publicFollowingSet,
+        privateFollowingSet,
+        changing,
+        isFollowingListReady,
+        canEdit,
+        hasDecryptError,
+        hasPublicFollows,
         follow,
         followPublicly,
         followPrivately,
         unfollow,
         getFollowType,
         switchToPublicFollow,
-        switchToPrivateFollow
+        switchToPrivateFollow,
+        convertPublicFollowsToPrivate
       }}
     >
       {children}
     </FollowListContext.Provider>
   )
 }
-
-// Backward compat export
-export { FollowListProvider as default }

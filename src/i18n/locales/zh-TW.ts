@@ -1329,6 +1329,22 @@ export default {
     'Could not update saved commands': '無法更新已儲存的指令',
     'Computing proof of work may take a long time.': '計算工作量證明可能需要較長時間。',
     'Copy magnet link': '複製磁力連結',
-    '{{count}} files': '{{count}} 個檔案'
+    '{{count}} files': '{{count}} 個檔案',
+    'Follow publicly': 'Follow publicly',
+    'Following privately': 'Following privately',
+    'Private follows': 'Private follows',
+    'Follow privately by default': 'Follow privately by default',
+    'New follows use the private option first.': 'New follows use the private option first.',
+    'Convert public follows to private': 'Convert public follows to private',
+    'Move all of your public follows to your private follow list.': 'Move all of your public follows to your private follow list.',
+    'Convert all public follows to private? Only you can see your private follows.': 'Convert all public follows to private? Only you can see your private follows.',
+    'Converted {{count}} public follows to private': 'Converted {{count}} public follows to private',
+    'Failed to follow': 'Failed to follow',
+    'Failed to unfollow': 'Failed to unfollow',
+    'Failed to switch follow visibility': 'Failed to switch follow visibility',
+    'Failed to convert public follows': 'Failed to convert public follows',
+    'Could not decrypt your follow list. Editing is disabled to protect your private follows.': 'Could not decrypt your follow list. Editing is disabled to protect your private follows.',
+    'Converting...': 'Converting...',
+    'Convert': 'Convert',
   }
 }

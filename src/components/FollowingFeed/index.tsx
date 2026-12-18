@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 export default function FollowingFeed() {
   const { t } = useTranslation()
   const { pubkey } = useNostr()
-  const { followingSet } = useFollowList()
+  const { followingSet, isFollowingListReady } = useFollowList()
   const { navigate } = usePrimaryPage()
   const [subRequests, setSubRequests] = useState<TFeedSubRequest[]>([])
   const [hasFollowings, setHasFollowings] = useState<boolean | null>(null)
@@ -21,27 +21,31 @@ export default function FollowingFeed() {
   const initializedPubkeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (initializedPubkeyRef.current === pubkey) return
+    if (!pubkey) {
+      initializedPubkeyRef.current = null
+      setSubRequests([])
+      setHasFollowings(null)
+      return
+    }
 
+    if (!isFollowingListReady) return
+
+    let cancelled = false
     async function init() {
-      if (!pubkey) {
-        initializedPubkeyRef.current = null
-        setSubRequests([])
-        setHasFollowings(null)
-        return
-      }
-
-      const followings = await client.fetchFollowings(pubkey)
+      const followings = Array.from(followingSet)
+      if (cancelled) return
       setHasFollowings(followings.length > 0)
-      setSubRequests(await client.generateSubRequestsForPubkeys([pubkey, ...followings], pubkey))
-
+      setSubRequests(await client.generateSubRequestsForPubkeys([pubkey as string, ...followings], pubkey as string))
       if (followings.length) {
         initializedPubkeyRef.current = pubkey
       }
     }
 
     init()
-  }, [pubkey, followingSet, refreshCount])
+    return () => {
+      cancelled = true
+    }
+  }, [pubkey, followingSet, isFollowingListReady, refreshCount])
 
   // Show empty state when user has no followings
   if (hasFollowings === false && subRequests.length > 0) {

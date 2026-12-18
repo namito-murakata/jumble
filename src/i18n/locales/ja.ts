@@ -1339,6 +1339,22 @@ export default {
     'Computing proof of work may take a long time.':
       'プルーフオブワークの計算には時間がかかることがあります。',
     'Copy magnet link': 'マグネットリンクをコピー',
-    '{{count}} files': '{{count}} ファイル'
+    '{{count}} files': '{{count}} ファイル',
+    'Follow publicly': '公開でフォロー',
+    'Following privately': '非公開でフォロー中',
+    'Private follows': '非公開フォロー',
+    'Follow privately by default': 'デフォルトで非公開フォロー',
+    'New follows use the private option first.': '新しいフォローは最初に非公開オプションを使います。',
+    'Convert public follows to private': '公開フォローを非公開に変換',
+    'Move all of your public follows to your private follow list.': '公開フォローをすべて非公開フォローリストに移します。',
+    'Convert all public follows to private? Only you can see your private follows.': '公開フォローをすべて非公開に変換しますか？非公開フォローは自分だけが見られます。',
+    'Converted {{count}} public follows to private': '{{count}} 件の公開フォローを非公開に変換しました',
+    'Failed to follow': 'フォローに失敗しました',
+    'Failed to unfollow': 'フォロー解除に失敗しました',
+    'Failed to switch follow visibility': 'フォローの公開設定の切り替えに失敗しました',
+    'Failed to convert public follows': '公開フォローの変換に失敗しました',
+    'Could not decrypt your follow list. Editing is disabled to protect your private follows.': 'フォローリストを復号できませんでした。非公開フォローを守るため、編集は無効です。',
+    'Converting...': '変換中...',
+    'Convert': '変換',
   }
 }

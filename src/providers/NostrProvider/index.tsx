@@ -313,19 +313,49 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     return () => controller.abort()
   }, [account])
 
-  // Cross-tab sync for follow list: refresh when tab becomes visible
+  // Cross-tab sync for follow list: keep tabs in sync without a manual refresh.
   useEffect(() => {
     if (!account) return
+
+    let channel: BroadcastChannel | undefined
+    try {
+      channel = new BroadcastChannel('jumble:follow-list')
+      channel.onmessage = (event) => {
+        const payload = event.data as { pubkey?: string; followListEvent?: Event }
+        if (
+          payload?.pubkey !== account.pubkey ||
+          !payload.followListEvent ||
+          payload.followListEvent.pubkey !== account.pubkey
+        ) {
+          return
+        }
+        setFollowListEvent((current) => {
+          if (current && current.id === payload.followListEvent!.id) return current
+          return payload.followListEvent!
+        })
+        void client.updateFollowListCache(payload.followListEvent)
+      }
+    } catch {
+      // BroadcastChannel is unavailable in some environments; fall back to visibility refresh.
+    }
+
     const handleVisibility = async () => {
       if (document.visibilityState !== 'visible') return
       const latest = await client.fetchFollowListEvent(account.pubkey, false).catch(() => null)
-      if (latest && latest.id !== followListEvent?.id) {
-        setFollowListEvent(latest)
-      }
+      if (!latest) return
+      setFollowListEvent((current) => {
+        if (current && current.id === latest.id) return current
+        return latest
+      })
+      void client.updateFollowListCache(latest)
     }
     document.addEventListener('visibilitychange', handleVisibility)
-    return () => document.removeEventListener('visibilitychange', handleVisibility)
-  }, [account, followListEvent])
+
+    return () => {
+      channel?.close()
+      document.removeEventListener('visibilitychange', handleVisibility)
+    }
+  }, [account])
 
   useEffect(() => {
     return () => {
@@ -899,6 +929,14 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     }
     setFollowListEvent(newFollowListEvent)
     await client.updateFollowListCache(newFollowListEvent)
+
+    try {
+      const channel = new BroadcastChannel('jumble:follow-list')
+      channel.postMessage({ pubkey: newFollowListEvent.pubkey, followListEvent: newFollowListEvent })
+      channel.close()
+    } catch {
+      // Ignore environments without BroadcastChannel.
+    }
   }
 
   const updateMuteListEvent = async (muteListEvent: Event, privateTags: string[][]) => {

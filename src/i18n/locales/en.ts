@@ -1368,6 +1368,22 @@ export default {
     'Computing proof of work may take a long time.':
       'Computing proof of work may take a long time.',
     'Copy magnet link': 'Copy magnet link',
-    '{{count}} files': '{{count}} files'
+    '{{count}} files': '{{count}} files',
+    'Follow publicly': 'Follow publicly',
+    'Following privately': 'Following privately',
+    'Private follows': 'Private follows',
+    'Follow privately by default': 'Follow privately by default',
+    'New follows use the private option first.': 'New follows use the private option first.',
+    'Convert public follows to private': 'Convert public follows to private',
+    'Move all of your public follows to your private follow list.': 'Move all of your public follows to your private follow list.',
+    'Convert all public follows to private? Only you can see your private follows.': 'Convert all public follows to private? Only you can see your private follows.',
+    'Converted {{count}} public follows to private': 'Converted {{count}} public follows to private',
+    'Failed to follow': 'Failed to follow',
+    'Failed to unfollow': 'Failed to unfollow',
+    'Failed to switch follow visibility': 'Failed to switch follow visibility',
+    'Failed to convert public follows': 'Failed to convert public follows',
+    'Could not decrypt your follow list. Editing is disabled to protect your private follows.': 'Could not decrypt your follow list. Editing is disabled to protect your private follows.',
+    'Converting...': 'Converting...',
+    'Convert': 'Convert',
   }
 }

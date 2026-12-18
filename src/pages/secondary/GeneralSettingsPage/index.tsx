@@ -9,12 +9,16 @@ import { MEDIA_AUTO_LOAD_POLICY, NSFW_DISPLAY_POLICY } from '@/constants'
 import { LocalizedLanguageNames, TLanguage } from '@/i18n'
 import SecondaryPageLayout from '@/layouts/SecondaryPageLayout'
 import { isSupportCheckConnectionType } from '@/lib/utils'
+import dialogService from '@/services/dialog.service'
 import { useContentPolicy } from '@/providers/ContentPolicyProvider'
+import { useFollowList } from '@/providers/FollowListProvider'
+import { useNostr } from '@/providers/NostrProvider'
 import { useUserPreferences } from '@/providers/UserPreferencesProvider'
 import { TMediaAutoLoadPolicy, TNsfwDisplayPolicy } from '@/types'
 import { SelectValue } from '@radix-ui/react-select'
 import { RotateCcw } from 'lucide-react'
 import { forwardRef, useState } from 'react'
+import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import DefaultTrustScoreFilter from './DefaultTrustScoreFilter'
 import MutedWords from './MutedWords'
@@ -50,6 +54,17 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
     showFeedPopularNotes,
     updateShowFeedPopularNotes
   } = useUserPreferences()
+  const { pubkey } = useNostr()
+  const { followPrivatelyByDefault, updateFollowPrivatelyByDefault } = useUserPreferences()
+  const {
+    changing: followChanging,
+    canEdit: followCanEdit,
+    hasDecryptError: followHasDecryptError,
+    hasPublicFollows,
+    convertPublicFollowsToPrivate
+  } = useFollowList()
+  const [convertingFollows, setConvertingFollows] = useState(false)
+
   const handleLanguageChange = (value: TLanguage) => {
     i18n.changeLanguage(value)
     setLanguage(value)
@@ -263,6 +278,59 @@ const GeneralSettingsPage = forwardRef(({ index }: { index?: number }, ref) => {
                     </Button>
                   </ExpressionPickerDialog>
                 </div>
+              }
+            />
+          )}
+        </SettingsGroup>
+
+        <SettingsGroup title={t('Private follows')}>
+          <SettingsRow
+            htmlFor="follow-privately-by-default"
+            title={t('Follow privately by default')}
+            description={t('New follows use the private option first.')}
+            control={
+              <Switch
+                id="follow-privately-by-default"
+                checked={followPrivatelyByDefault}
+                onCheckedChange={updateFollowPrivatelyByDefault}
+              />
+            }
+          />
+          {pubkey && (
+            <SettingsRow
+              htmlFor="convert-public-follows"
+              title={t('Convert public follows to private')}
+              description={
+                followHasDecryptError
+                  ? t('Could not decrypt your follow list. Editing is disabled to protect your private follows.')
+                  : t('Move all of your public follows to your private follow list.')
+              }
+              control={
+                <Button
+                  id="convert-public-follows"
+                  variant="secondary"
+                  disabled={
+                    !followCanEdit ||
+                    followHasDecryptError ||
+                    !hasPublicFollows ||
+                    followChanging ||
+                    convertingFollows
+                  }
+                  onClick={async () => {
+                    const confirmed = await dialogService.confirm(
+                      t('Convert all public follows to private? Only you can see your private follows.')
+                    )
+                    if (!confirmed) return
+                    setConvertingFollows(true)
+                    const count = await convertPublicFollowsToPrivate()
+                    setConvertingFollows(false)
+                    if (count > 0) {
+                      toast.success(t('Converted {{count}} public follows to private', { count }))
+                    }
+                  }}
+                >
+                  {convertingFollows ? t('Converting...') : t('Convert')}
+                </Button>
               }
             />
           )}
