@@ -116,7 +116,7 @@ type TNostrContext = {
   checkLogin: <T>(cb?: () => T) => Promise<T | void>
   updateRelayListEvent: (relayListEvent: Event) => Promise<void>
   updateProfileEvent: (profileEvent: Event) => Promise<void>
-  updateFollowListEvent: (followListEvent: Event) => Promise<void>
+  updateFollowListEvent: (followListEvent: Event, privateTags?: string[][]) => Promise<void>
   updateMuteListEvent: (muteListEvent: Event, privateTags: string[][]) => Promise<void>
   updateBookmarkListEvent: (bookmarkListEvent: Event) => Promise<void>
   updateInstalledCommandsEvent: (event: Event) => Promise<void>
@@ -312,6 +312,20 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
 
     return () => controller.abort()
   }, [account])
+
+  // Cross-tab sync for follow list: refresh when tab becomes visible
+  useEffect(() => {
+    if (!account) return
+    const handleVisibility = async () => {
+      if (document.visibilityState !== 'visible') return
+      const latest = await client.fetchFollowListEvent(account.pubkey, false).catch(() => null)
+      if (latest && latest.id !== followListEvent?.id) {
+        setFollowListEvent(latest)
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [account, followListEvent])
 
   useEffect(() => {
     return () => {
@@ -876,10 +890,13 @@ export function NostrProvider({ children }: { children: React.ReactNode }) {
     setProfile(getProfileFromEvent(newProfileEvent))
   }
 
-  const updateFollowListEvent = async (followListEvent: Event) => {
+  const updateFollowListEvent = async (followListEvent: Event, privateTags?: string[][]) => {
     const newFollowListEvent = await indexedDb.putReplaceableEvent(followListEvent)
     if (newFollowListEvent.id !== followListEvent.id) return
 
+    if (privateTags) {
+      await indexedDb.putDecryptedContent(followListEvent.id, JSON.stringify(privateTags))
+    }
     setFollowListEvent(newFollowListEvent)
     await client.updateFollowListCache(newFollowListEvent)
   }

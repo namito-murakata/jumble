@@ -10,29 +10,45 @@ import {
   AlertDialogTrigger
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { useFollowList } from '@/providers/FollowListProvider'
 import { useNostr } from '@/providers/NostrProvider'
-import { Loader } from 'lucide-react'
+import { Loader, Lock, UserPlus } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 export default function FollowButton({ pubkey }: { pubkey: string }) {
   const { t } = useTranslation()
   const { pubkey: accountPubkey, checkLogin } = useNostr()
-  const { followingSet, follow, unfollow } = useFollowList()
+  const { followingSet, followPublicly, followPrivately, unfollow, getFollowType } = useFollowList()
   const [updating, setUpdating] = useState(false)
   const [hover, setHover] = useState(false)
   const isFollowing = useMemo(() => followingSet.has(pubkey), [followingSet, pubkey])
+  const followType = useMemo(() => getFollowType(pubkey), [getFollowType, pubkey])
 
   if (!accountPubkey || (pubkey && pubkey === accountPubkey)) return null
 
-  const handleFollow = async (e: React.MouseEvent) => {
+  const handleFollowPublicly = async (e: React.MouseEvent) => {
     e.stopPropagation()
     checkLogin(async () => {
       if (isFollowing) return
-
       setUpdating(true)
-      await follow(pubkey)
+      await followPublicly(pubkey)
+      setUpdating(false)
+    })
+  }
+
+  const handleFollowPrivately = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    checkLogin(async () => {
+      if (isFollowing) return
+      setUpdating(true)
+      await followPrivately(pubkey)
       setUpdating(false)
     })
   }
@@ -41,7 +57,6 @@ export default function FollowButton({ pubkey }: { pubkey: string }) {
     e.stopPropagation()
     checkLogin(async () => {
       if (!isFollowing) return
-
       setUpdating(true)
       await unfollow(pubkey)
       setUpdating(false)
@@ -63,6 +78,11 @@ export default function FollowButton({ pubkey }: { pubkey: string }) {
               <Loader className="animate-spin" />
             ) : hover ? (
               t('Unfollow')
+            ) : followType === 'private' ? (
+              <>
+                <Lock className="mr-1 size-4" />
+                {t('buttonFollowing')}
+              </>
             ) : (
               t('buttonFollowing')
             )}
@@ -85,8 +105,22 @@ export default function FollowButton({ pubkey }: { pubkey: string }) {
       </AlertDialog>
     </div>
   ) : (
-    <Button className="min-w-28 rounded-full" onClick={handleFollow} disabled={updating}>
-      {updating ? <Loader className="animate-spin" /> : t('Follow')}
-    </Button>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button className="min-w-28 rounded-full" disabled={updating}>
+          {updating ? <Loader className="animate-spin" /> : t('Follow')}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem onClick={handleFollowPublicly}>
+          <UserPlus className="mr-2 size-4" />
+          {t('Follow')}
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={handleFollowPrivately}>
+          <Lock className="mr-2 size-4" />
+          {t('Follow privately')}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
