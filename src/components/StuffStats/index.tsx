@@ -33,6 +33,7 @@ export default function StuffStats({
   const { isSmallScreen } = useScreenSize()
   const { pubkey } = useNostr()
   const [loading, setLoading] = useState(false)
+  const isOwnNote = typeof stuff !== 'string' && stuff.pubkey === pubkey
 
   useEffect(() => {
     if (!fetchIfNotExisting) {
@@ -64,14 +65,14 @@ export default function StuffStats({
           className={cn(
             isSmallScreen
               ? 'contents'
-              : 'grid min-w-0 flex-1 grid-cols-4 items-center [&>button]:min-w-0 [&>button]:justify-self-start [&>button]:px-0',
+              : 'grid min-w-0 flex-1 ' + (isOwnNote ? 'grid-cols-2' : 'grid-cols-4') + ' items-center [&>button]:min-w-0 [&>button]:justify-self-start [&>button]:px-0',
             loading ? 'animate-pulse' : ''
           )}
         >
           <ReplyButton stuff={stuff} />
           <RepostButton stuff={stuff} />
-          <LikeButton stuff={stuff} />
-          <ZapButton stuff={stuff} />
+          {!isOwnNote && <LikeButton stuff={stuff} />}
+          {!isOwnNote && <ZapButton stuff={stuff} />}
         </div>
         <div className={isSmallScreen ? 'contents' : 'flex shrink-0 items-center [&>button]:ps-1'}>
           {!isSmallScreen && <BookmarkButton stuff={stuff} />}

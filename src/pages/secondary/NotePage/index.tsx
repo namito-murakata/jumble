@@ -89,6 +89,7 @@ const NotePage = forwardRef<TPageRef, { id?: string; index?: number }>(({ id, in
   const { isFetching: isFetchingRootEvent, event: rootEvent } = useFetchEvent(rootEventId)
   const { isFetching: isFetchingParentEvent, event: parentEvent } = useFetchEvent(parentEventId)
   const [expanded, setExpanded] = useState(false)
+  const hasInitializedExpanded = useRef(false)
   const currentKey = useMemo(() => (event ? getEventKey(event) : ''), [event])
   const opPubkey = useMemo(
     () =>
@@ -144,6 +145,13 @@ const NotePage = forwardRef<TPageRef, { id?: string; index?: number }>(({ id, in
 
   useEffect(() => {
     if (!canExpand) setExpanded(false)
+  }, [canExpand])
+
+  useEffect(() => {
+    if (canExpand && !hasInitializedExpanded.current) {
+      hasInitializedExpanded.current = true
+      setExpanded(true)
+    }
   }, [canExpand])
 
   if (!event && (isFetching || isResolvingRepostTarget)) {
